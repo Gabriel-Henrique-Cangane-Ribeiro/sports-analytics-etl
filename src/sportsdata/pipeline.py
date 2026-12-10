@@ -13,6 +13,16 @@ from sqlalchemy.orm import Session
 from . import aggregate, load, quality, refine
 from .models import EtlRun
 from .source import Source
+from .sports import Sport
+
+
+@dataclass(frozen=True)
+class Feed:
+    """O que carregar de um esporte: de onde ler e quais dias da agenda."""
+
+    sport: Sport
+    source: Source
+    days: Iterable[date]
 
 
 @dataclass
@@ -53,21 +63,22 @@ def _stage(
     )
 
 
-def run(engine: Engine, source: Source, days: Iterable[date]) -> RunReport:
-    """Executa bronze, silver, gold e as verificações.
+def run(engine: Engine, feeds: Iterable[Feed]) -> RunReport:
+    """Executa a bronze de cada esporte, depois silver, gold e as verificações.
 
     Tudo acontece em uma única transação: se um estágio falhar, o banco volta ao
     estado anterior à execução.
     """
     report = RunReport(run_id=uuid.uuid4().hex[:12])
     with Session(engine) as session, session.begin():
-        _stage(session, report, "bronze", lambda: dict(load.load_days(session, source, days)))
-        _stage(
-            session,
-            report,
-            "silver",
-            lambda: {"silver_match_results": refine.build_match_results(session)},
-        )
+        for feed in feeds:
+            _stage(
+                session,
+                report,
+                f"bronze.{feed.sport.key}",
+                lambda feed=feed: dict(load.load_days(session, feed.source, feed.sport, feed.days)),
+            )
+        _stage(session, report, "silver", lambda: refine.build_silver(session))
         _stage(session, report, "gold", lambda: aggregate.build_gold(session))
         report.checks = quality.run_checks(session)
     return report

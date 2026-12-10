@@ -2,7 +2,8 @@
 
 from datetime import datetime
 
-from matchdata import parsing
+from sportsdata import parsing
+from sportsdata.sports import FOOTBALL, ICE_HOCKEY
 
 
 def test_numbers_arrive_as_text_or_percent():
@@ -12,6 +13,7 @@ def test_numbers_arrive_as_text_or_percent():
     assert parsing.to_int("n/d") is None
     assert parsing.to_int(None) is None
     assert parsing.to_int(True) is None
+    assert parsing.to_number("7.4") == 7.4
 
 
 def test_names_lose_extra_spaces():
@@ -36,22 +38,42 @@ def make_event(**overrides):
 
 
 def test_event_is_split_into_dimensions_and_match():
-    parsed = parsing.parse_event(make_event())
+    parsed = parsing.parse_event(make_event(), FOOTBALL)
 
-    assert parsed["tournament"] == {"id": 10, "name": "Liga Teste", "category": "País"}
+    assert parsed["tournament"] == {
+        "id": 10,
+        "sport": "football",
+        "name": "Liga Teste",
+        "category": "País",
+    }
     assert parsed["season"]["tournament_id"] == 10
     assert parsed["season"]["year"] == "2026"
     assert parsed["match"]["start_time"] == datetime(2026, 8, 1, 19, 0)
     assert (parsed["match"]["home_score"], parsed["match"]["away_score"]) == (2, 1)
     assert parsed["match"]["round"] == 3
+    assert parsed["match"]["decided_in"] == "regulation"
 
 
 def test_match_not_played_has_no_score():
     parsed = parsing.parse_event(
-        make_event(status={"type": "postponed"}, homeScore={}, awayScore={})
+        make_event(status={"type": "postponed"}, homeScore={}, awayScore={}), FOOTBALL
     )
     assert parsed["match"]["status"] == "postponed"
     assert parsed["match"]["home_score"] is None
+
+
+def test_overtime_and_shootout_are_read_from_the_score_breakdown():
+    overtime = make_event(
+        homeScore={"current": 3, "period1": 1, "period2": 1, "period3": 0, "overtime": 1},
+        awayScore={"current": 2, "period1": 0, "period2": 2, "period3": 0, "overtime": 0},
+    )
+    shootout = make_event(
+        homeScore={"current": 2, "overtime": 0, "penalties": 0},
+        awayScore={"current": 3, "overtime": 0, "penalties": 1},
+    )
+    assert parsing.parse_event(overtime, ICE_HOCKEY)["match"]["decided_in"] == "overtime"
+    assert parsing.parse_event(shootout, ICE_HOCKEY)["match"]["decided_in"] == "shootout"
+    assert parsing.parse_event(shootout, ICE_HOCKEY)["tournament"]["sport"] == "ice_hockey"
 
 
 def test_lineups_keep_everyone_but_statistics_only_for_who_played():
@@ -62,7 +84,7 @@ def test_lineups_keep_everyone_but_statistics_only_for_who_played():
                     "player": {"id": 1, "name": " Ana  Lima ", "position": "F"},
                     "shirtNumber": "9",
                     "substitute": False,
-                    "statistics": {"minutesPlayed": 90, "rating": 7.4, "goals": 1},
+                    "statistics": {"minutesPlayed": 90, "rating": 7.4, "goals": 1, "xG": 0.8},
                 },
                 {
                     "player": {"id": 2, "name": "Bia Rocha", "position": "M"},
@@ -75,18 +97,56 @@ def test_lineups_keep_everyone_but_statistics_only_for_who_played():
         "away": {"players": [{"player": {"name": "sem id"}}]},
     }
 
-    players, lineups, statistics = parsing.parse_lineups(1, 100, 200, payload)
+    players, lineups, statistics = parsing.parse_lineups(1, 100, 200, payload, FOOTBALL)
 
     assert [player["name"] for player in players] == ["Ana Lima", "Bia Rocha"]
     assert [(row["player_id"], row["is_starter"], row["shirt_number"]) for row in lineups] == [
         (1, True, 9),
         (2, False, 14),
     ]
-    assert len(statistics) == 1
-    assert statistics[0]["goals"] == 1 and statistics[0]["assists"] == 0
+    # formato longo: uma linha por estatística conhecida de quem jogou
+    assert {(row["player_id"], row["statistic"]): row["value"] for row in statistics} == {
+        (1, "minutes_played"): 90,
+        (1, "rating"): 7.4,
+        (1, "goals"): 1,
+    }
+    assert {row["team_id"] for row in statistics} == {100}
 
 
-def test_statistics_use_the_full_match_period():
+def test_each_sport_maps_its_own_player_statistics():
+    payload = {
+        "home": {
+            "players": [
+                {
+                    "player": {"id": 30, "name": "Goleiro", "position": "G"},
+                    "statistics": {"secondsPlayed": 3600, "saves": "27"},
+                },
+                {
+                    "player": {"id": 31, "name": "Atacante", "position": "F"},
+                    "statistics": {"secondsPlayed": 900, "goals": 1, "plusMinus": -1},
+                },
+                {
+                    "player": {"id": 32, "name": "Reserva", "position": "G"},
+                    "substitute": True,
+                    "statistics": {},
+                },
+            ]
+        }
+    }
+
+    _, lineups, statistics = parsing.parse_lineups(1, 100, 200, payload, ICE_HOCKEY)
+
+    assert len(lineups) == 3
+    assert {(row["player_id"], row["statistic"]): row["value"] for row in statistics} == {
+        (30, "seconds_played"): 3600,
+        (30, "saves"): 27,
+        (31, "seconds_played"): 900,
+        (31, "goals"): 1,
+        (31, "plus_minus"): -1,
+    }
+
+
+def test_statistics_use_the_full_match_period_and_canonical_names():
     payload = {
         "statistics": [
             {"period": "1ST", "groups": [{"statisticsItems": [{"name": "Fouls", "home": "9"}]}]},
@@ -105,16 +165,26 @@ def test_statistics_use_the_full_match_period():
         ]
     }
 
-    row = parsing.parse_statistics(1, payload)
+    rows = parsing.parse_statistics(1, payload, FOOTBALL)
 
-    assert row == {
-        "match_id": 1,
-        "ball_possession_home": 58,
-        "ball_possession_away": 42,
-        "total_shots_home": 14,
-        "total_shots_away": 6,
-    }
-    assert parsing.parse_statistics(1, {"statistics": []}) is None
+    assert rows == [
+        {"match_id": 1, "statistic": "ball_possession", "home_value": 58, "away_value": 42},
+        {"match_id": 1, "statistic": "shots", "home_value": 14, "away_value": 6},
+    ]
+    assert parsing.parse_statistics(1, {"statistics": []}, FOOTBALL) == []
+
+
+def test_the_same_metric_has_one_name_across_sports():
+    def payload(name):
+        items = [{"name": name, "home": "31", "away": "24"}]
+        return {"statistics": [{"period": "ALL", "groups": [{"statisticsItems": items}]}]}
+
+    football = parsing.parse_statistics(1, payload("Shots on target"), FOOTBALL)
+    hockey = parsing.parse_statistics(1, payload("Shots on goal"), ICE_HOCKEY)
+
+    assert football[0]["statistic"] == hockey[0]["statistic"] == "shots_on_target"
+    # cada esporte só reconhece os nomes da sua origem
+    assert parsing.parse_statistics(1, payload("Shots on goal"), FOOTBALL) == []
 
 
 def test_incidents_come_out_in_chronological_order():
@@ -132,7 +202,7 @@ def test_incidents_come_out_in_chronological_order():
         ]
     }
 
-    incidents = parsing.parse_incidents(1, payload)
+    incidents = parsing.parse_incidents(1, payload, FOOTBALL)
 
     assert [(row["sequence"], row["incident_type"], row["minute"]) for row in incidents] == [
         (1, "goal", 12),
@@ -140,3 +210,28 @@ def test_incidents_come_out_in_chronological_order():
         (3, "goal", 70),
     ]
     assert incidents[1]["player_in_id"] == 8 and incidents[1]["player_out_id"] == 3
+
+
+def test_hockey_incidents_keep_penalties_with_their_length():
+    payload = {
+        "incidents": [
+            {"incidentType": "goal", "time": 44, "isHome": True, "incidentClass": "powerplay"},
+            {
+                "incidentType": "penalty",
+                "time": 43,
+                "isHome": False,
+                "incidentClass": "minor",
+                "penaltyMinutes": 2,
+                "player": {"id": 9},
+            },
+            {"incidentType": "substitution", "time": 10},
+        ]
+    }
+
+    incidents = parsing.parse_incidents(1, payload, ICE_HOCKEY)
+
+    assert [(row["incident_type"], row["incident_class"]) for row in incidents] == [
+        ("penalty", "minor"),
+        ("goal", "powerplay"),
+    ]
+    assert incidents[0]["penalty_minutes"] == 2 and incidents[1]["penalty_minutes"] is None

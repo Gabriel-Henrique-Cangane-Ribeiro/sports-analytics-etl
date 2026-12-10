@@ -8,7 +8,7 @@ from sqlalchemy import Engine, create_engine, event
 
 from .models import Base
 
-DEFAULT_URL = "sqlite:///data/matchdata.db"
+DEFAULT_URL = "sqlite:///data/sportsdata.db"
 
 
 def connect(url: str = DEFAULT_URL) -> Engine:

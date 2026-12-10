@@ -2,7 +2,11 @@
 
 As tabelas usam o prefixo da camada (``bronze_``, ``silver_``, ``gold_``) em vez
 de schemas, para o mesmo modelo funcionar em SQLite e em PostgreSQL. As chaves
-primárias da bronze são os próprios ids da API, o que torna a carga idempotente.
+primárias da bronze são os próprios ids da origem, o que torna a carga idempotente.
+
+O modelo é o mesmo para todos os esportes. As estatísticas ficam em formato
+longo (uma linha por estatística), porque cada esporte tem as suas: incluir um
+esporte não muda nenhuma tabela.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ class Tournament(Base):
     __tablename__ = "bronze_tournaments"
 
     id: Mapped[int] = _key()
+    sport: Mapped[str] = mapped_column(String(30), index=True)
     name: Mapped[str] = mapped_column(String(255))
     category: Mapped[str | None] = mapped_column(String(255))
 
@@ -71,6 +76,8 @@ class Match(Base):
     round: Mapped[int | None]
     home_score: Mapped[int | None]
     away_score: Mapped[int | None]
+    decided_in: Mapped[str] = mapped_column(String(20), default="regulation")
+    """``regulation``, ``overtime`` ou ``shootout``."""
     has_lineups: Mapped[bool] = mapped_column(default=False)
     has_statistics: Mapped[bool] = mapped_column(default=False)
     has_incidents: Mapped[bool] = mapped_column(default=False)
@@ -87,41 +94,27 @@ class Lineup(Base):
     shirt_number: Mapped[int | None]
 
 
-class PlayerStatistics(Base):
+class PlayerStatistic(Base):
+    """Uma estatística de um jogador em uma partida (formato longo)."""
+
     __tablename__ = "bronze_player_statistics"
 
     match_id: Mapped[int] = _key("bronze_matches.id")
     player_id: Mapped[int] = _key("bronze_players.id")
+    statistic: Mapped[str] = mapped_column(String(40), primary_key=True)
     team_id: Mapped[int] = mapped_column(ForeignKey("bronze_teams.id"), index=True)
-    minutes_played: Mapped[int]
-    rating: Mapped[float | None]
-    goals: Mapped[int] = mapped_column(default=0)
-    assists: Mapped[int] = mapped_column(default=0)
-    total_shots: Mapped[int] = mapped_column(default=0)
-    shots_on_target: Mapped[int] = mapped_column(default=0)
-    total_passes: Mapped[int] = mapped_column(default=0)
-    accurate_passes: Mapped[int] = mapped_column(default=0)
-    tackles: Mapped[int] = mapped_column(default=0)
+    value: Mapped[float]
 
 
-class MatchStatistics(Base):
+class MatchStatistic(Base):
+    """Uma estatística de uma partida, com o valor de cada lado (formato longo)."""
+
     __tablename__ = "bronze_match_statistics"
 
     match_id: Mapped[int] = _key("bronze_matches.id")
-    ball_possession_home: Mapped[int | None]
-    ball_possession_away: Mapped[int | None]
-    total_shots_home: Mapped[int | None]
-    total_shots_away: Mapped[int | None]
-    shots_on_target_home: Mapped[int | None]
-    shots_on_target_away: Mapped[int | None]
-    corner_kicks_home: Mapped[int | None]
-    corner_kicks_away: Mapped[int | None]
-    fouls_home: Mapped[int | None]
-    fouls_away: Mapped[int | None]
-    yellow_cards_home: Mapped[int | None]
-    yellow_cards_away: Mapped[int | None]
-    red_cards_home: Mapped[int | None]
-    red_cards_away: Mapped[int | None]
+    statistic: Mapped[str] = mapped_column(String(40), primary_key=True)
+    home_value: Mapped[float | None]
+    away_value: Mapped[float | None]
 
 
 class Incident(Base):
@@ -136,6 +129,8 @@ class Incident(Base):
     player_id: Mapped[int | None] = mapped_column(ForeignKey("bronze_players.id"))
     player_in_id: Mapped[int | None] = mapped_column(ForeignKey("bronze_players.id"))
     player_out_id: Mapped[int | None] = mapped_column(ForeignKey("bronze_players.id"))
+    penalty_minutes: Mapped[int | None]
+    """Duração da penalidade, em esportes que punem com tempo fora do jogo."""
     home_score: Mapped[int | None]
     away_score: Mapped[int | None]
 
@@ -144,11 +139,12 @@ class Incident(Base):
 
 
 class MatchResult(Base):
-    """Partidas encerradas, com resultado e pontos derivados."""
+    """Partidas encerradas, com resultado e pontos derivados pela regra do esporte."""
 
     __tablename__ = "silver_match_results"
 
     match_id: Mapped[int] = _key()
+    sport: Mapped[str] = mapped_column(String(30), index=True)
     season_id: Mapped[int] = mapped_column(index=True)
     round: Mapped[int | None]
     match_date: Mapped[date]
@@ -156,9 +152,24 @@ class MatchResult(Base):
     away_team_id: Mapped[int]
     home_score: Mapped[int]
     away_score: Mapped[int]
+    decided_in: Mapped[str] = mapped_column(String(20))
     result: Mapped[str] = mapped_column(String(1))
     home_points: Mapped[int]
     away_points: Mapped[int]
+
+
+class PlayerMatch(Base):
+    """Desempenho de cada jogador por partida, nas métricas comuns aos esportes."""
+
+    __tablename__ = "silver_player_matches"
+
+    match_id: Mapped[int] = _key()
+    player_id: Mapped[int] = _key()
+    season_id: Mapped[int] = mapped_column(index=True)
+    team_id: Mapped[int]
+    goals: Mapped[int]
+    assists: Mapped[int]
+    shots: Mapped[int]
 
 
 # --------------------------------------------------------------------------- gold
@@ -176,25 +187,41 @@ class Standing(Base):
     wins: Mapped[int]
     draws: Mapped[int]
     losses: Mapped[int]
+    overtime_losses: Mapped[int]
     goals_for: Mapped[int]
     goals_against: Mapped[int]
     goal_difference: Mapped[int]
     points: Mapped[int]
 
 
-class TopScorer(Base):
-    """Artilharia de cada temporada."""
+class PlayerLeader(Base):
+    """Jogadores com gol ou assistência na temporada, com dois rankings."""
 
-    __tablename__ = "gold_top_scorers"
+    __tablename__ = "gold_player_leaders"
 
     season_id: Mapped[int] = _key()
     player_id: Mapped[int] = _key()
-    position: Mapped[int]
     team_id: Mapped[int]
     matches: Mapped[int]
-    minutes_played: Mapped[int]
     goals: Mapped[int]
     assists: Mapped[int]
+    points: Mapped[int]
+    """Gols mais assistências."""
+    goals_rank: Mapped[int]
+    points_rank: Mapped[int]
+
+
+class TeamStatistic(Base):
+    """Total e média por jogo de cada estatística, por time e temporada."""
+
+    __tablename__ = "gold_team_statistics"
+
+    season_id: Mapped[int] = _key()
+    team_id: Mapped[int] = _key()
+    statistic: Mapped[str] = mapped_column(String(40), primary_key=True)
+    matches: Mapped[int]
+    total: Mapped[float]
+    average: Mapped[float]
 
 
 # --------------------------------------------------------------------------- controle

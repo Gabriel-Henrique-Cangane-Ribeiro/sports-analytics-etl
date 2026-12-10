@@ -17,5 +17,5 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest -q
-      - name: Executa o pipeline completo com a liga de exemplo
-        run: python -m matchdata demo
+      - name: Executa o pipeline completo com as ligas de exemplo
+        run: python -m sportsdata demo

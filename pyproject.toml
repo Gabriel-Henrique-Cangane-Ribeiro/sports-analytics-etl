@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "matchdata-etl"
-version = "1.0.0"
-description = "ETL de dados de partidas de futebol em três estágios (bronze, silver, gold)"
+name = "sportsdata-etl"
+version = "2.0.0"
+description = "ETL multi-esporte (futebol e hóquei no gelo) em três estágios: bronze, silver e gold"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["sqlalchemy>=2.0"]
